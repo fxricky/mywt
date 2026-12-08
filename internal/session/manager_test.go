@@ -570,3 +570,136 @@ func TestUniqueIDRapidCreates(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+func TestRemoveProject(t *testing.T) {
+	// setup creates a session with backend and frontend projects.
+	setup := func(t *testing.T) (*Manager, *Session, string, string) {
+		t.Helper()
+		m := New(t.TempDir())
+		backend := initRepo(t)
+		frontend := initRepo(t)
+		s, err := m.Create(CreateOptions{Name: "auth-refactor"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(backend)
+		if s, err = m.Add(s, AddOptions{Subfolder: "backend"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(frontend)
+		if s, err = m.Add(s, AddOptions{Subfolder: "frontend"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(t.TempDir())
+		return m, s, backend, frontend
+	}
+
+	t.Run("removes only the named project and keeps its branch", func(t *testing.T) {
+		m, s, backend, frontend := setup(t)
+		backendPath := s.Projects[0].Path
+		frontendPath := s.Projects[1].Path
+
+		s, err := m.RemoveProject(s, "backend", RemoveOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(backendPath); !os.IsNotExist(err) {
+			t.Errorf("backend worktree still exists: %v", err)
+		}
+		if _, err := os.Stat(frontendPath); err != nil {
+			t.Errorf("frontend worktree: %v", err)
+		}
+		if _, err := os.Stat(s.Dir()); err != nil {
+			t.Errorf("session dir: %v", err)
+		}
+		if !gitShowRef(t, backend, "refs/heads/auth-refactor") {
+			t.Error("backend branch was deleted without DeleteBranches")
+		}
+		if !gitShowRef(t, frontend, "refs/heads/auth-refactor") {
+			t.Error("frontend branch missing")
+		}
+
+		// The change is persisted, not just in memory.
+		reloaded, err := m.Resolve("auth-refactor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reloaded.Projects) != 1 || reloaded.Projects[0].Subfolder != "frontend" {
+			t.Fatalf("projects after remove = %+v, want only frontend", reloaded.Projects)
+		}
+	})
+
+	t.Run("DeleteBranches deletes the project branch", func(t *testing.T) {
+		m, s, backend, frontend := setup(t)
+		if _, err := m.RemoveProject(s, "backend", RemoveOptions{DeleteBranches: true}); err != nil {
+			t.Fatal(err)
+		}
+		if gitShowRef(t, backend, "refs/heads/auth-refactor") {
+			t.Error("backend branch still exists")
+		}
+		if !gitShowRef(t, frontend, "refs/heads/auth-refactor") {
+			t.Error("frontend branch was deleted")
+		}
+	})
+
+	t.Run("unknown project is an error and changes nothing", func(t *testing.T) {
+		m, s, _, _ := setup(t)
+		before, err := os.ReadFile(s.MetaPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.RemoveProject(s, "nope", RemoveOptions{})
+		if err == nil || !strings.Contains(err.Error(), `has no project "nope"`) {
+			t.Fatalf("err = %v, want has no project", err)
+		}
+		after, err := os.ReadFile(s.MetaPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatal("metadata changed")
+		}
+	})
+
+	t.Run("worktree folder already gone is pruned", func(t *testing.T) {
+		m, s, backend, _ := setup(t)
+		backendPath := s.Projects[0].Path
+		if err := os.RemoveAll(backendPath); err != nil {
+			t.Fatal(err)
+		}
+		s, err := m.RemoveProject(s, "backend", RemoveOptions{DeleteBranches: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Projects) != 1 {
+			t.Fatalf("projects = %d, want 1", len(s.Projects))
+		}
+		out, err := exec.Command("git", "-C", backend, "worktree", "list", "--porcelain").CombinedOutput()
+		if err != nil {
+			t.Fatalf("worktree list: %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), filepath.Base(backendPath)) && strings.Contains(string(out), s.ID) {
+			t.Errorf("stale worktree still registered:\n%s", out)
+		}
+		if gitShowRef(t, backend, "refs/heads/auth-refactor") {
+			t.Error("branch not deleted for a missing worktree folder")
+		}
+	})
+
+	t.Run("removing the last project keeps the session", func(t *testing.T) {
+		m, s, _, _ := setup(t)
+		var err error
+		for _, name := range []string{"backend", "frontend"} {
+			if s, err = m.RemoveProject(s, name, RemoveOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reloaded, err := m.Resolve("auth-refactor")
+		if err != nil {
+			t.Fatalf("session gone after removing every project: %v", err)
+		}
+		if len(reloaded.Projects) != 0 {
+			t.Fatalf("projects = %d, want 0", len(reloaded.Projects))
+		}
+	})
+}

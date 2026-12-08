@@ -91,6 +91,7 @@ exit                                                   # back to the previous sh
 mywt here                                              # from inside a project: session and branches
 mywt list
 mywt open auth-refactor fe                             # print one project's path
+mywt remove auth-refactor fe                           # drop one project, keep the session
 mywt remove auth-refactor --delete-branches            # clean up
 ```
 
@@ -203,7 +204,7 @@ opens an editor. The selector does not replace it.
 | `mywt create [--name <name>]` | Create a new empty timestamped session. `--name` must be a valid git branch name; it becomes the default branch for repositories added later. Run from anywhere. |
 | `mywt add <session> [--as <name>] [--branch <name>] [--branch-prefix <p>] [--base <ref>]` | Add a worktree of the current repo to a session. Must run inside a git repo. Subfolder defaults to the repo basename. |
 | `mywt list [--json]` | List all sessions and their projects. |
-| `mywt remove <session> [--force] [--delete-branches]` | Remove a session and all its project worktrees. Branches are kept unless `--delete-branches` is set. |
+| `mywt remove <session> [project] [--force] [--delete-branches]` | Remove a session and all its project worktrees, or, with `project`, remove only that project's worktree and keep the rest of the session. Branches are kept unless `--delete-branches` is set. |
 | `mywt open <session> [project] [--editor <app>] [--shell]` | Print the path of a session or project (default), open it in an editor, or spawn a shell inside it. |
 | `mywt here` | Show the session containing the current directory, including every project and its branch. |
 | `mywt prune [--dry-run]` | Clean up stale worktrees and broken session folders. |

@@ -305,34 +305,66 @@ func canonicalPath(path string) (string, error) {
 	return filepath.EvalSymlinks(filepath.Clean(absPath))
 }
 
-// RemoveOptions controls Remove.
+// RemoveOptions controls Remove and RemoveProject.
 type RemoveOptions struct {
 	Force          bool
 	DeleteBranches bool
+}
+
+// removeProjectWorktree removes one project's worktree from its source repo.
+// A worktree folder that is already gone is pruned instead of failing.
+// Branch deletion failures are reported as warnings.
+func removeProjectWorktree(p Project, opts RemoveOptions) error {
+	if err := git.WorktreeRemove(p.Repo, p.Path, opts.Force); err != nil {
+		if _, statErr := os.Stat(p.Path); !os.IsNotExist(statErr) {
+			return err
+		}
+		_ = git.WorktreePrune(p.Repo)
+	}
+	if opts.DeleteBranches {
+		if err := git.DeleteBranch(p.Repo, p.Branch, true); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+	}
+	return nil
 }
 
 // Remove removes every project worktree from its source repo, then deletes the
 // session directory. Branches are kept unless DeleteBranches is set.
 func (m *Manager) Remove(s *Session, opts RemoveOptions) error {
 	for _, p := range s.Projects {
-		if err := git.WorktreeRemove(p.Repo, p.Path, opts.Force); err != nil {
-			// If the worktree folder is already gone, try to prune and continue.
-			if _, statErr := os.Stat(p.Path); os.IsNotExist(statErr) {
-				_ = git.WorktreePrune(p.Repo)
-				continue
-			}
+		if err := removeProjectWorktree(p, opts); err != nil {
 			return err
-		}
-		if opts.DeleteBranches {
-			if err := git.DeleteBranch(p.Repo, p.Branch, true); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-			}
 		}
 	}
 	if err := os.RemoveAll(s.Dir()); err != nil {
 		return fmt.Errorf("remove session dir: %w", err)
 	}
 	return nil
+}
+
+// RemoveProject removes one project's worktree and drops it from the session
+// metadata. The session and its other projects are kept, even if this was the
+// last project. Branches are kept unless DeleteBranches is set.
+func (m *Manager) RemoveProject(s *Session, subfolder string, opts RemoveOptions) (*Session, error) {
+	idx := -1
+	for i, p := range s.Projects {
+		if p.Subfolder == subfolder {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("session %s has no project %q", s.ID, subfolder)
+	}
+	if err := removeProjectWorktree(s.Projects[idx], opts); err != nil {
+		return nil, err
+	}
+	s.Projects = append(s.Projects[:idx], s.Projects[idx+1:]...)
+	if err := s.save(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // PruneResult describes what a prune pass would do.
